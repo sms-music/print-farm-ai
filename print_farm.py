@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import time
 import tkinter as tk
@@ -11,6 +12,8 @@ from tkinter import messagebox
 import cv2
 import numpy as np
 from PIL import Image, ImageTk
+
+from recording import Recorder
 
 try:
     from scservo_sdk import COMM_SUCCESS, PortHandler, sms_sts
@@ -30,6 +33,11 @@ IDS = (1, 2)
 ZERO = 2048
 LIMITS = (round(4096 / 6), 280)
 COLORS = {"GOOD": (0, 210, 0), "BAD": (0, 0, 240)}
+ACTIONS = {
+    "Continue": (44, 98, 0),
+    "Review": (0, 76, 146),
+    "Stop": (20, 16, 163),
+}
 
 
 def checked(reply):
@@ -184,7 +192,7 @@ class Rig:
     def ready(self):
         return self.goal is None and self.stable >= 3
 
-    def move(self, goal):
+    def move(self, goal, pan_speed=500):
         if not valid(goal):
             raise RuntimeError("Outside the allowed travel.")
         self.goal = tuple(goal)
@@ -192,7 +200,8 @@ class Rig:
         self.stable = 0
         for i, current, target in zip(IDS, self.pos, self.goal):
             if abs(target - current) > 3:
-                checked(self.bus.WritePosEx(i, target, 500, 50))
+                speed = pan_speed if i == IDS[0] else 500
+                checked(self.bus.WritePosEx(i, target, speed, 50))
 
     def stop(self):
         if self.goal is not None:
@@ -356,6 +365,49 @@ def overlay(frame, verdict, boxes):
     return frame, {"GOOD": "#005e00", "BAD": "#6c0000"}.get(verdict, "black")
 
 
+def suggestion(votes):
+    verdict, spaghetti = votes[-1]
+    if sum(v == verdict for v, _ in votes) < 2:
+        return ("CHECK VIEW", "Review") if len(votes) == 3 else ("", "")
+    if verdict == "GOOD":
+        return verdict, "Continue"
+    if verdict == "BAD" and spaghetti and sum(hit for _, hit in votes) >= 2:
+        return verdict, "Stop"
+    return verdict, "Review"
+
+
+def monitor_frame(frame, caption, action, latest, totals):
+    h, w = frame.shape[:2]
+    height = max(2, 2 * round(h * 320 / w))
+    if (w, h) != (640, height):
+        frame = cv2.resize(frame, (640, height), interpolation=cv2.INTER_AREA)
+    view = cv2.copyMakeBorder(frame, 0, 96, 0, 0, cv2.BORDER_CONSTANT)
+
+    def label(text, x, y, size, shade=255):
+        cv2.putText(
+            view,
+            text,
+            (x, height + y),
+            cv2.FONT_HERSHEY_DUPLEX,
+            size,
+            (shade,) * 3,
+            1,
+            cv2.LINE_AA,
+        )
+
+    label(caption, 12, 23, 0.65)
+    if action:
+        label(f"Suggested   {action.upper()}", 344, 23, 0.61)
+    for i, last in enumerate(latest):
+        x = i * 214
+        view[height + 32 : height + 65, x : x + 212] = ACTIONS.get(last, (50, 50, 50))
+        label(f"P{i + 1}   {last.upper() if last else '--'}", x + 12, 55, 0.57)
+    label(f"Checks  {sum(totals.values())}", 12, 87, 0.53, 220)
+    for name, x in zip(ACTIONS, (166, 363, 515)):
+        label(f"{name}  {totals[name]}", x, 87, 0.53)
+    return view
+
+
 class Monitor(Window):
     def __init__(self, root, rig, model, worker):
         super().__init__(root, rig)
@@ -363,8 +415,70 @@ class Monitor(Window):
         self.running = False
         self.complete = all(rig.stops)
         self.task = None
+        self.view = self.recorder = None
+        self.saved = None
+        self.notice = ""
+        self.totals = dict.fromkeys(ACTIONS, 0)
+        self.latest = [None] * 3
+        self.status.configure(width=1)
+        self.status.bind("<Button-1>", self.open_folder)
+        self.capture = self.button("Record", self.toggle_recording, state="disabled")
         self.control = self.button("Start", self.toggle, width=8, state="disabled")
         root.bind("<space>", lambda event: self.control.invoke())
+        root.bind("r", lambda event: self.capture.invoke())
+
+    def open_folder(self, event):
+        if self.saved and not self.recorder:
+            try:
+                opener = "open" if sys.platform == "darwin" else "xdg-open"
+                subprocess.Popen([opener, str(self.saved.parent)])
+            except OSError:
+                print("Saved", self.saved, flush=True)
+
+    def toggle_recording(self):
+        try:
+            if self.recorder:
+                recorder, self.recorder = self.recorder, None
+                self.capture.configure(text="Record")
+                self.saved = recorder.stop()
+                print("Saved", self.saved, flush=True)
+            elif self.view is not None:
+                self.recorder = Recorder(self.view)
+                self.saved = None
+                self.capture.configure(text="Save MP4")
+                self.notice = ""
+        except (OSError, RuntimeError) as exc:
+            self.saved = None
+            self.notice = "Recording failed"
+            print(self.notice, exc, file=sys.stderr)
+
+    def close(self, event=None):
+        try:
+            super().close(event)
+        finally:
+            if self.recorder:
+                self.toggle_recording()
+
+    def display(self, frame, background, caption, action=""):
+        self.view = monitor_frame(frame, caption, action, self.latest, self.totals)
+        self.capture.configure(state="normal")
+        if self.recorder and self.recorder.error:
+            self.toggle_recording()
+        if self.recorder:
+            self.recorder.frame = self.view
+            elapsed = self.recorder.elapsed
+            self.status.configure(
+                text=f"REC  {elapsed // 60:02d}:{elapsed % 60:02d}",
+                fg="#b00000",
+                cursor="",
+            )
+        elif self.saved:
+            self.status.configure(
+                text="Saved MP4   Open ~/Videos", fg="#004caf", cursor="hand2"
+            )
+        else:
+            self.status.configure(text=self.notice, fg="black", cursor="")
+        return self.view, background
 
     def toggle(self):
         if self.running:
@@ -373,30 +487,46 @@ class Monitor(Window):
                 self.task.cancel()
             self.rig.stop()
             self.control.configure(text="Start")
+            if self.recorder:
+                self.toggle_recording()
         elif self.complete and self.rig.ready:
             self.running = True
-            self.control.configure(text="Stop")
+            self.control.configure(text="Stop scan")
             self.visit(0)
 
     def visit(self, index):
         if self.task:
             self.task.cancel()
         self.index = index
-        self.rig.move(self.rig.stops[index])
+        self.rig.move(self.rig.stops[index], pan_speed=1000)
         self.check_at, self.leave_at, self.task = None, None, None
-        self.votes, self.boxes, self.verdict = [], [], ""
+        self.votes, self.boxes, self.verdict, self.action = [], [], "", ""
+
+    def observe(self, vote, boxes, now):
+        self.boxes = boxes
+        spaghetti = any(box[4] == "spaghetti" for box in boxes)
+        self.votes = (self.votes + [(vote, spaghetti)])[-3:]
+        self.verdict, action = suggestion(self.votes)
+        if not action:
+            return
+        if self.leave_at is None:
+            self.leave_at = now + 2
+        if action != self.action:
+            if self.action:
+                self.totals[self.action] -= 1
+            self.totals[action] += 1
+            self.action = action
+            self.latest[self.index] = action
 
     def render(self, frame):
         if not self.running:
             self.control.configure(
                 state="normal" if self.complete and self.rig.ready else "disabled"
             )
-            self.status.configure(
-                text="Ready"
-                if self.complete
-                else "Save all 3 positions in teach.py first"
+            caption = (
+                "Ready" if self.complete else "Save all 3 positions in teach.py first"
             )
-            return frame, "black"
+            return self.display(frame, "black", caption)
         now = time.monotonic()
         if self.leave_at is not None and now >= self.leave_at:
             self.visit((self.index + 1) % 3)
@@ -409,19 +539,14 @@ class Monitor(Window):
                 if self.task is None:
                     self.task = self.worker.submit(inspect, self.model, frame.copy())
                 elif self.task.done():
-                    vote, self.boxes = self.task.result()
+                    self.observe(*self.task.result(), now)
                     self.task = None
-                    self.votes = (self.votes + [vote])[-3:]
-                    agreed = self.votes.count(vote) >= 2
-                    if agreed or len(self.votes) == 3 or self.leave_at is not None:
-                        self.verdict = vote if agreed else "CHECK VIEW"
-                        if self.leave_at is None:
-                            self.leave_at = now + 2
         elif self.check_at is not None:
             raise RuntimeError("Gimbal moved during inspection.")
         caption = self.verdict or ("Checking" if self.rig.ready else "Moving")
-        self.status.configure(text=f"Printer {self.index + 1}     {caption}")
-        return overlay(frame, self.verdict, self.boxes)
+        caption = f"Printer {self.index + 1}    {caption}"
+        frame, background = overlay(frame, self.verdict, self.boxes)
+        return self.display(frame, background, caption, self.action)
 
 
 def main():
