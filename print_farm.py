@@ -86,17 +86,80 @@ class Rig:
         self.camera = camera
         self.goal = None
         self.stable = 0
-        for i in IDS:
-            if (
-                checked(bus.read1ByteTxRx(i, 33)) != 0
-                or checked(bus.read1ByteTxRx(i, 40)) != 1
-            ):
-                raise RuntimeError(f"Check servo {i} mode and torque.")
+        disabled = self.disabled_motors()
         self.offsets = [checked(bus.read2ByteTxRx(i, 31)) for i in IDS]
         self.pos, moving = self.sense()
         if moving:
             raise RuntimeError("Wait for the gimbal to stop before opening the app.")
         self.stops = positions(self.offsets)
+        if disabled:
+            self.enable(disabled)
+
+    def disabled_motors(self):
+        disabled = []
+        for i in IDS:
+            mode = checked(self.bus.read1ByteTxRx(i, 33))
+            torque = checked(self.bus.read1ByteTxRx(i, 40))
+            if mode != 0:
+                raise RuntimeError(
+                    f"Servo {i} is in mode {mode}. Position mode 0 is required."
+                )
+            if torque not in (0, 1):
+                raise RuntimeError(
+                    f"Servo {i} reports unexpected torque state {torque}."
+                )
+            if torque == 0:
+                disabled.append(i)
+        return disabled
+
+    def enable(self, disabled):
+        motors = " and ".join(str(i) for i in disabled)
+        if not messagebox.askyesno(
+            TITLE,
+            f"Enable motor torque for servo IDs {motors}?",
+            detail="The gimbal may move. Clear its path and keep hands away.",
+            default="yes",
+        ):
+            raise SystemExit(0)
+
+        if self.disabled_motors() != disabled:
+            raise RuntimeError("Servo state changed. Reopen the app.")
+        limits = {}
+        for i in disabled:
+            low = checked(self.bus.read2ByteTxRx(i, 9))
+            high = checked(self.bus.read2ByteTxRx(i, 11))
+            if not 0 <= low < high <= 4095:
+                raise RuntimeError(f"Check servo {i} travel limits.")
+            limits[i] = (low, high)
+        start, moving = self.sense()
+        if moving:
+            raise RuntimeError("Wait for the gimbal to stop and try again.")
+
+        def stationary():
+            pos, moving = self.sense()
+            if moving or distance(pos, start) > 3 or not valid(pos, 0):
+                raise RuntimeError("Keep the gimbal still and within its travel range.")
+            for i, (low, high) in limits.items():
+                if not low <= pos[IDS.index(i)] <= high:
+                    raise RuntimeError(f"Servo {i} is outside its travel limits.")
+            return pos
+
+        time.sleep(0.15)
+        for i in disabled:
+            target = stationary()[IDS.index(i)]
+            checked(self.bus.WritePosEx(i, target, 60, 10))
+            if checked(self.bus.read2ByteTxRx(i, 42)) != target:
+                raise RuntimeError(f"Servo {i} did not accept its hold position.")
+            stationary()
+            if checked(self.bus.read1ByteTxRx(i, 40)) == 0:
+                checked(self.bus.write1ByteTxRx(i, 40, 1))
+        time.sleep(0.1)
+        failed = self.disabled_motors()
+        if failed:
+            raise RuntimeError(
+                f"Servo {failed[0]} torque is still off. Check servo power."
+            )
+        self.pos = stationary()
 
     def sense(self):
         pos = tuple(checked(self.bus.ReadPos(i)) for i in IDS)
