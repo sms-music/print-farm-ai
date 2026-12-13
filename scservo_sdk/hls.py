@@ -1,11 +1,9 @@
-#!/usr/bin/env python
-
 from .scservo_def import *
 from .protocol_packet_handler import *
 from .group_sync_read import *
 from .group_sync_write import *
 
-#波特率定义
+
 HLS_1M = 0
 HLS_0_5M = 1
 HLS_250K = 2
@@ -15,12 +13,12 @@ HLS_76800 = 5
 HLS_57600 = 6
 HLS_38400 = 7
 
-#内存表定义
-#-------EPROM(只读)--------
+
+
 HLS_MODEL_L = 3
 HLS_MODEL_H = 4
 
-#-------EPROM(读写)--------
+
 HLS_ID = 5
 HLS_BAUD_RATE = 6
 HLS_MIN_ANGLE_LIMIT_L = 9
@@ -33,7 +31,7 @@ HLS_OFS_L = 31
 HLS_OFS_H = 32
 HLS_MODE = 33
 
-#-------SRAM(读写)--------
+
 HLS_TORQUE_ENABLE = 40
 HLS_ACC = 41
 HLS_GOAL_POSITION_L = 42
@@ -44,7 +42,7 @@ HLS_GOAL_SPEED_L = 46
 HLS_GOAL_SPEED_H = 47
 HLS_LOCK = 55
 
-#-------SRAM(只读)--------
+
 HLS_PRESENT_POSITION_L = 56
 HLS_PRESENT_POSITION_H = 57
 HLS_PRESENT_SPEED_L = 58
@@ -111,4 +109,3 @@ class hls(protocol_packet_handler):
 
     def unLockEprom(self, scs_id):
         return self.write1ByteTxRx(scs_id, HLS_LOCK, 0)
-

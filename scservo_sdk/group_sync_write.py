@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-
 from .scservo_def import *
 
 class GroupSyncWrite:
@@ -28,10 +26,10 @@ class GroupSyncWrite:
             self.param.extend(self.data_dict[scs_id])
 
     def addParam(self, scs_id, data):
-        if scs_id in self.data_dict:  # scs_id already exist
+        if scs_id in self.data_dict:
             return False
 
-        if len(data) > self.data_length:  # input data is longer than set
+        if len(data) > self.data_length:
             return False
 
         self.data_dict[scs_id] = data
@@ -40,7 +38,7 @@ class GroupSyncWrite:
         return True
 
     def removeParam(self, scs_id):
-        if scs_id not in self.data_dict:  # NOT exist
+        if scs_id not in self.data_dict:
             return
 
         del self.data_dict[scs_id]
@@ -48,10 +46,10 @@ class GroupSyncWrite:
         self.is_param_changed = True
 
     def changeParam(self, scs_id, data):
-        if scs_id not in self.data_dict:  # NOT exist
+        if scs_id not in self.data_dict:
             return False
 
-        if len(data) > self.data_length:  # input data is longer than set
+        if len(data) > self.data_length:
             return False
 
         self.data_dict[scs_id] = data

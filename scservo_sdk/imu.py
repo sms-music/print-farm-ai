@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-
 import math as _math
 
 from .scservo_def import *
@@ -7,22 +5,22 @@ from .protocol_packet_handler import *
 from .group_sync_read import *
 from .group_sync_write import *
 
-#内存表定义
-#-------EPROM(只读)--------
+
+
 IMU_MODEL_L = 3
 IMU_MODEL_H = 4
 
-#-------EPROM(读写)--------
+
 IMU_ID = 5
 IMU_BAUD_RATE = 6
 IMU_GYRO_DPS = 11
 IMU_ACC_SCAL = 12
 IMU_SFLP_ODR = 13
 
-#-------SRAM(读写)--------
+
 IMU_LOCK = 55
 
-#-------SRAM(只读)--------
+
 IMU_PRESENT_SLFP_QXL = 56
 IMU_PRESENT_SLFP_QXH = 57
 IMU_PRESENT_SLFP_QYL = 58
@@ -59,22 +57,22 @@ class imu(protocol_packet_handler):
         return qx, qy, qz, result, error
 
     def scs_halffloat(self, h):
-        #16位半精度浮点数(S1E5F10)转换为浮点数
-        #BIT15:符号位, BIT14~10:阶码(5位), BIT9~0:尾数(10位)
+
+
         sign = -1.0 if (h & 0x8000) else 1.0
         exponent = (h >> 10) & 0x1F
         mantissa = h & 0x03FF
         if exponent == 0:
-            #非规格化数(含0)
+
             return sign * (mantissa / 1024.0) * (2.0 ** -14)
         if exponent == 0x1F:
-            #无穷大/NaN
+
             return _math.nan if mantissa else sign * _math.inf
         return sign * (1.0 + mantissa / 1024.0) * (2.0 ** (exponent - 15))
 
     def scs_slfp_qw(self, qx, qy, qz):
-        #由四元数QX/QY/QZ原始16位值计算QW = sqrt(1 - QX^2 - QY^2 - QZ^2)
-        #内存表说明：QX^2+QY^2+QZ^2 > 1 时先归一化或直接把QW置0，此处按QW置0处理
+
+
         fx = self.scs_halffloat(qx)
         fy = self.scs_halffloat(qy)
         fz = self.scs_halffloat(qz)

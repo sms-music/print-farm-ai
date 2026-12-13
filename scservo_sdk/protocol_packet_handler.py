@@ -1,11 +1,9 @@
-#!/usr/bin/env python
-
 from .scservo_def import *
 
 TXPACKET_MAX_LEN = 250
 RXPACKET_MAX_LEN = 250
 
-# for Protocol Packet
+
 PKT_HEADER0 = 0
 PKT_HEADER1 = 1
 PKT_ID = 2
@@ -14,7 +12,7 @@ PKT_INSTRUCTION = 4
 PKT_ERROR = 4
 PKT_PARAMETER0 = 5
 
-# Protocol Error bit
+
 ERRBIT_VOLTAGE = 1
 ERRBIT_ANGLE = 2
 ERRBIT_OVERHEAT = 4
@@ -24,7 +22,7 @@ ERRBIT_OVERLOAD = 32
 
 class protocol_packet_handler(object):
     def __init__(self, portHandler, protocol_end):
-        #self.scs_setend(protocol_end)# SCServo bit end(STS/SMS=0, SCS=1)
+
         self.portHandler = portHandler
         self.scs_end = protocol_end
 
@@ -72,7 +70,7 @@ class protocol_packet_handler(object):
             return (w >> 8) & 0xFF
         else:
             return w & 0xFF
-        
+
     def getProtocolVersion(self):
         return 1.0
 
@@ -110,7 +108,7 @@ class protocol_packet_handler(object):
 
         if error & ERRBIT_OVERELE:
             return "[ServoStatus] OverEle error!"
-        
+
         if error & ERRBIT_OVERLOAD:
             return "[ServoStatus] Overload error!"
 
@@ -118,30 +116,30 @@ class protocol_packet_handler(object):
 
     def txPacket(self, txpacket):
         checksum = 0
-        total_packet_length = txpacket[PKT_LENGTH] + 4  # 4: HEADER0 HEADER1 ID LENGTH
+        total_packet_length = txpacket[PKT_LENGTH] + 4
 
         if self.portHandler.is_using:
             return COMM_PORT_BUSY
         self.portHandler.is_using = True
 
-        # check max packet length
+
         if total_packet_length > TXPACKET_MAX_LEN:
             self.portHandler.is_using = False
             return COMM_TX_ERROR
 
-        # make packet header
+
         txpacket[PKT_HEADER0] = 0xFF
         txpacket[PKT_HEADER1] = 0xFF
 
-        # add a checksum to the packet
-        for idx in range(2, total_packet_length - 1):  # except header, checksum
+
+        for idx in range(2, total_packet_length - 1):
             checksum += txpacket[idx]
 
         txpacket[total_packet_length - 1] = ~checksum & 0xFF
 
-        #print "[TxPacket] %r" % txpacket
 
-        # tx packet
+
+
         self.portHandler.clearPort()
         written_packet_length = self.portHandler.writePort(txpacket)
         if total_packet_length != written_packet_length:
@@ -156,33 +154,33 @@ class protocol_packet_handler(object):
         result = COMM_TX_FAIL
         checksum = 0
         rx_length = 0
-        wait_length = 6  # minimum length (HEADER0 HEADER1 ID LENGTH ERROR CHKSUM)
+        wait_length = 6
 
         while True:
             rxpacket.extend(self.portHandler.readPort(wait_length - rx_length))
             rx_length = len(rxpacket)
             if rx_length >= wait_length:
-                # find packet header
+
                 for idx in range(0, (rx_length - 1)):
                     if (rxpacket[idx] == 0xFF) and (rxpacket[idx + 1] == 0xFF):
                         break
 
-                if idx == 0:  # found at the beginning of the packet
+                if idx == 0:
                     if (rxpacket[PKT_ID] > 0xFD) or (rxpacket[PKT_LENGTH] > RXPACKET_MAX_LEN) or (
                             rxpacket[PKT_ERROR] > 0x7F):
-                        # unavailable ID or unavailable Length or unavailable Error
-                        # remove the first byte in the packet
+
+
                         del rxpacket[0]
                         rx_length -= 1
                         continue
 
-                    # re-calculate the exact length of the rx packet
+
                     if wait_length != (rxpacket[PKT_LENGTH] + PKT_LENGTH + 1):
                         wait_length = rxpacket[PKT_LENGTH] + PKT_LENGTH + 1
                         continue
 
                     if rx_length < wait_length:
-                        # check timeout
+
                         if self.portHandler.isPacketTimeout():
                             if rx_length == 0:
                                 result = COMM_RX_TIMEOUT
@@ -192,12 +190,12 @@ class protocol_packet_handler(object):
                         else:
                             continue
 
-                    # calculate checksum
-                    for i in range(2, wait_length - 1):  # except header, checksum
+
+                    for i in range(2, wait_length - 1):
                         checksum += rxpacket[i]
                     checksum = ~checksum & 0xFF
 
-                    # verify checksum
+
                     if rxpacket[wait_length - 1] == checksum:
                         result = COMM_SUCCESS
                     else:
@@ -205,12 +203,12 @@ class protocol_packet_handler(object):
                     break
 
                 else:
-                    # remove unnecessary packets
+
                     del rxpacket[0: idx]
                     rx_length -= idx
 
             else:
-                # check timeout
+
                 if self.portHandler.isPacketTimeout():
                     if rx_length == 0:
                         result = COMM_RX_TIMEOUT
@@ -225,23 +223,23 @@ class protocol_packet_handler(object):
         rxpacket = None
         error = 0
 
-        # tx packet
+
         result = self.txPacket(txpacket)
         if result != COMM_SUCCESS:
             return rxpacket, result, error
 
-        # (ID == Broadcast ID) == no need to wait for status packet or not available
+
         if (txpacket[PKT_ID] == BROADCAST_ID):
             self.portHandler.is_using = False
             return rxpacket, result, error
 
-        # set packet timeout
+
         if txpacket[PKT_INSTRUCTION] == INST_READ:
             self.portHandler.setPacketTimeout(txpacket[PKT_PARAMETER0 + 1] + 6)
         else:
-            self.portHandler.setPacketTimeout(6)  # HEADER0 HEADER1 ID LENGTH ERROR CHECKSUM
+            self.portHandler.setPacketTimeout(6)
 
-        # rx packet
+
         while True:
             rxpacket, result = self.rxPacket()
             if result != COMM_SUCCESS or txpacket[PKT_ID] == rxpacket[PKT_ID]:
@@ -268,7 +266,7 @@ class protocol_packet_handler(object):
         rxpacket, result, error = self.txRxPacket(txpacket)
 
         if result == COMM_SUCCESS:
-            data_read, result, error = self.readTxRx(scs_id, 3, 2)  # Address 3 : Model Number
+            data_read, result, error = self.readTxRx(scs_id, 3, 2)
             if result == COMM_SUCCESS:
                 model_number = self.scs_makeword(data_read[0], data_read[1])
 
@@ -300,7 +298,7 @@ class protocol_packet_handler(object):
 
         result = self.txPacket(txpacket)
 
-        # set packet timeout
+
         if result == COMM_SUCCESS:
             self.portHandler.setPacketTimeout(length + 6)
 
@@ -477,17 +475,17 @@ class protocol_packet_handler(object):
 
     def syncReadTx(self, start_address, data_length, param, param_length):
         txpacket = [0] * (param_length + 8)
-        # 8: HEADER0 HEADER1 ID LEN INST START_ADDR DATA_LEN CHKSUM
+
 
         txpacket[PKT_ID] = BROADCAST_ID
-        txpacket[PKT_LENGTH] = param_length + 4  # 7: INST START_ADDR DATA_LEN CHKSUM
+        txpacket[PKT_LENGTH] = param_length + 4
         txpacket[PKT_INSTRUCTION] = INST_SYNC_READ
         txpacket[PKT_PARAMETER0 + 0] = start_address
         txpacket[PKT_PARAMETER0 + 1] = data_length
 
         txpacket[PKT_PARAMETER0 + 2: PKT_PARAMETER0 + 2 + param_length] = param[0: param_length]
 
-        # print(txpacket)
+
         result = self.txPacket(txpacket)
         return result
 
@@ -503,7 +501,7 @@ class protocol_packet_handler(object):
                 result = COMM_SUCCESS
                 break
             else:
-                # check timeout
+
                 if self.portHandler.isPacketTimeout():
                     if rx_length == 0:
                         result = COMM_RX_TIMEOUT
@@ -515,10 +513,10 @@ class protocol_packet_handler(object):
 
     def syncWriteTxOnly(self, start_address, data_length, param, param_length):
         txpacket = [0] * (param_length + 8)
-        # 8: HEADER0 HEADER1 ID LEN INST START_ADDR DATA_LEN ... CHKSUM
+
 
         txpacket[PKT_ID] = BROADCAST_ID
-        txpacket[PKT_LENGTH] = param_length + 4  # 4: INST START_ADDR DATA_LEN ... CHKSUM
+        txpacket[PKT_LENGTH] = param_length + 4
         txpacket[PKT_INSTRUCTION] = INST_SYNC_WRITE
         txpacket[PKT_PARAMETER0 + 0] = start_address
         txpacket[PKT_PARAMETER0 + 1] = data_length
@@ -529,7 +527,7 @@ class protocol_packet_handler(object):
 
         return result
 
-    
+
     def reOfsCal(self, scs_id, position):
         error = 0
 
