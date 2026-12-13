@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+print_farm_angles.json
+print_farm_live.py
+.print_farm_previous
+runs/
+.env
