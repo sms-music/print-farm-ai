@@ -2,8 +2,8 @@
 """YOLO Print farm Management | Raspberry Pi
 Use the workshop Python environment. Put your print-failure best.pt beside this
 file. Start with a clear sweep and slack cables.
-Space starts. T guides you through center, left, right. Tap to nudge or use WASD.
-Space saves each view. The third save starts patrol. Q exits.
+Space starts the automatic scan. T pauses for optional aim correction.
+Tap the picture or use WASD. Space resumes. Q quits.
 """
 
 import json
@@ -25,11 +25,11 @@ from scservo_sdk import COMM_SUCCESS, PortHandler, sms_sts  # noqa: E402
 TITLE = "YOLO Print farm Management"
 PORT, CAMERA, IDS = "/dev/ttyUSB0", 0, (1, 2)
 ZERO, SPAN = 2048, round(4096 * 60 / 360)
-LABELS = ("LEFT", "CENTER", "RIGHT")
 ORDER = (1, 0, 2)
 FILE = ROOT / "print_farm_angles.json"
-WHITE, INK, CYAN = (255, 255, 255), (39, 30, 19), (220, 235, 91)
-COLORS = {"GOOD": (55, 206, 0), "BAD": (24, 15, 240)}
+WHITE, BLACK, GRAY = (255, 255, 255), (0, 0, 0), (192, 192, 192)
+COLORS = {"GOOD": (0, 210, 0), "BAD": (0, 0, 240)}
+BAR = 48
 
 
 def checked(reply):
@@ -50,9 +50,14 @@ def distance(a, b):
 def inspect(model, frame):
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     if gray.std() < 10 or gray.mean() < 12 or gray.mean() > 245:
-        return "CHECK VIEW"
+        return "CHECK VIEW", []
     result = model.predict(frame, imgsz=416, conf=0.30, device="cpu", verbose=False)[0]
-    return "BAD" if len(result.boxes) else "GOOD"
+    # Save the original camera coordinates, confidence and model class.
+    boxes = [
+        (x0, y0, x1, y1, result.names[int(cls)], float(conf))
+        for x0, y0, x1, y1, conf, cls in result.boxes.data.cpu().tolist()
+    ]
+    return ("BAD" if boxes else "GOOD"), boxes
 
 
 def sense(bus):
@@ -123,8 +128,8 @@ class Panel:
                 if left <= x < right and top <= y < bottom:
                     self.key = key
                     return
-            if self.aim and 75 < y < self.h - 90:
-                dx, dy = x - 480, self.h // 2 - y
+            if self.aim and 0 <= y < self.h - BAR:
+                dx, dy = x - 480, (self.h - BAR) // 2 - y
                 if max(abs(dx), abs(dy)) > 16:
                     self.key = (
                         ("d" if dx > 0 else "a")
@@ -132,7 +137,7 @@ class Panel:
                         else ("w" if dy > 0 else "s")
                     )
 
-    def draw(self, frame, pos, mode, label, station, settled):
+    def draw(self, frame, pos, mode, label, station, settled, boxes):
         self.aim = mode == "TEACH" and settled
         try:
             _, _, w, h = cv2.getWindowImageRect(TITLE)
@@ -141,85 +146,99 @@ class Panel:
         except (cv2.error, AttributeError):
             pass
         h = self.h
-        scale = min(960 / frame.shape[1], h / frame.shape[0])
-        w1, h1 = round(frame.shape[1] * scale), round(frame.shape[0] * scale)
-        x, y = (960 - w1) // 2, (h - h1) // 2
-        img = np.full((h, 960, 3), INK, np.uint8)
-        cv2.resize(frame, (w1, h1), dst=img[y : y + h1, x : x + w1])
-        self.buttons = []
+        # Reserve a single gray control strip below the image.
+        top = h - BAR
+        fh, fw = frame.shape[:2]
+        scale = min(960 / fw, top / fh)
+        width, height = round(fw * scale), round(fh * scale)
+        ox, oy = (960 - width) // 2, (top - height) // 2
+        img = np.zeros((h, 960, 3), np.uint8)
+        cv2.resize(frame, (width, height), dst=img[oy : oy + height, ox : ox + width])
         verdict = label if mode == "RESULT" else ""
         if verdict in COLORS:
-            # Tint every pixel, including side margins. Never modify model input.
-            cv2.addWeighted(img, 0.52, np.full_like(img, COLORS[verdict]), 0.48, 0, img)
-            cv2.rectangle(img, (0, 0), (959, h - 1), COLORS[verdict], 15)
-
-        def text(s, x, y, size=0.6, color=WHITE, stroke=1, center=False):
-            font = cv2.FONT_HERSHEY_SIMPLEX
-            width = cv2.getTextSize(s, font, size, stroke)[0][0]
-            x = x - width // 2 if center else x
-            cv2.putText(img, s, (x, y), font, size, color, stroke, cv2.LINE_AA)
-            return x + width
-
-        def pill(cx, cy, width, title, key="", primary=False):
-            shade = WHITE if primary else INK
-            height = 26
-            left, right = cx - width // 2, cx + width // 2
-            cv2.rectangle(
-                img,
-                (left + height, cy - height),
-                (right - height, cy + height),
-                shade,
-                -1,
+            cv2.addWeighted(
+                img[:top],
+                0.55,
+                np.full_like(img[:top], COLORS[verdict]),
+                0.45,
+                0,
+                img[:top],
             )
-            for px in (left + height, right - height):
-                cv2.circle(img, (px, cy), height, shade, -1, cv2.LINE_AA)
-            if key:
-                self.buttons.append((left, cy - 30, right, cy + 30, key))
-            if title:
-                text(title, cx, cy + 8, 0.72, INK if primary else WHITE, 2, True)
 
-        # Keep only the measured angles, exit and the current action on screen.
-        pill(157, 43, 282, "")
-        for i, name in enumerate(("Pan", "Tilt")):
-            end = text(f"{name} {angle(pos[i]):+.1f}", 35 + i * 138, 50, 0.56, WHITE, 1)
-            cv2.circle(img, (end + 5, 38), 3, WHITE, 1, cv2.LINE_AA)
-        pill(915, 43, 52, "", "q")
-        cv2.drawMarker(
-            img, (915, 43), WHITE, cv2.MARKER_TILTED_CROSS, 18, 2, cv2.LINE_AA
-        )
+        def text(string, x, y, color=BLACK, size=1.3, weight=1):
+            cv2.putText(
+                img,
+                string,
+                (x, y),
+                cv2.FONT_HERSHEY_PLAIN,
+                size,
+                color,
+                weight,
+                cv2.LINE_8,
+            )
 
-        def caption(title, cy):
-            for color, thickness in ((INK, 5), (WHITE, 2)):
-                text(title, 480, cy, 0.66, color, thickness, True)
+        # Scale each detector rectangle into the actual camera area on screen.
+        tags = []
+        for x0, y0, x1, y1, name, confidence in boxes:
+            left = max(ox, ox + round(x0 * width / fw))
+            right = min(ox + width - 1, ox + round(x1 * width / fw))
+            upper = max(oy, oy + round(y0 * height / fh))
+            lower = min(oy + height - 1, oy + round(y1 * height / fh))
+            for color, weight in ((BLACK, 5), (WHITE, 2)):
+                cv2.rectangle(img, (left, upper), (right, lower), color, weight)
+            tag = f"{name} {confidence:.0%}"
+            tw = cv2.getTextSize(tag, cv2.FONT_HERSHEY_PLAIN, 1.3, 1)[0][0] + 10
+            tx = max(0, min(960 - tw, left))
+            ty = upper - 26 if upper >= 26 else upper + 2
+            ty = max(0, min(top - 26, ty))
+            for _ in range(len(tags) + 1):
+                if not any(
+                    tx < r and tx + tw > lft and abs(ty - y) < 26
+                    for lft, r, y, _ in tags
+                ):
+                    break
+                ty = ty - 26 if ty >= 26 else min(top - 26, lower + 3)
+            tags.append((tx, tx + tw, ty, tag))
+        for tx, end, ty, tag in tags:
+            cv2.rectangle(img, (tx, ty), (end, ty + 24), BLACK, -1)
+            text(tag, tx + 5, ty + 18, WHITE)
+
+        self.buttons = []
+        img[top:] = GRAY
+        cv2.line(img, (0, top), (959, top), WHITE, 1)
+
+        def button(x, w, title, key):
+            y = top + 5
+            cv2.rectangle(img, (x, y), (x + w - 1, h - 5), BLACK, 1)
+            cv2.line(img, (x, y), (x + w - 2, y), WHITE, 2)
+            cv2.line(img, (x, y), (x, h - 6), WHITE, 2)
+            cv2.line(img, (x + 2, h - 6), (x + w - 2, h - 6), (100, 100, 100), 1)
+            self.buttons.append((x, top, x + w, h, key))
+            tw = cv2.getTextSize(title, cv2.FONT_HERSHEY_PLAIN, 1.3, 1)[0][0]
+            text(title, x + (w - tw) // 2, top + 31)
 
         if mode == "TEACH":
-            cv2.drawMarker(img, (480, h // 2), INK, cv2.MARKER_CROSS, 30, 4)
-            cv2.drawMarker(img, (480, h // 2), CYAN, cv2.MARKER_CROSS, 30, 2)
-            if settled:
-                caption(label or "Tap to adjust", h - 92)
-                action = "Save " + station.lower()
-                if station == "RIGHT":
-                    action += " & start"
-                pill(480, h - 49, 298, action, " ", True)
-            else:
-                caption("Aiming " + station.lower(), h - 40)
+            cv2.drawMarker(img, (480, top // 2), BLACK, cv2.MARKER_CROSS, 32, 4)
+            cv2.drawMarker(img, (480, top // 2), WHITE, cv2.MARKER_CROSS, 32, 1)
+            text(label or "Tap to aim", 12, top + 31)
+            button(756, 120, "Resume", " ")
         else:
-            pill(91, h - 48, 148, "Teach", "t")
+            status = verdict or {
+                "READY": "Ready",
+                "CHECKING": "Checking",
+                "MOVING": "Moving",
+            }.get(mode, "")
+            text(status, 12, top + 32, BLACK, 1.55, 2)
+            text(station, 194, top + 31)
             if mode == "READY":
-                if label.startswith("Route reset"):
-                    caption(label, h - 96)
-                pill(480, h - 48, 196, "Start", " ", True)
-            elif verdict:
-                size = 1.85 if verdict in COLORS else 1.15
-                caption(station.title(), h - 99)
-                for color, thickness in ((INK, 10), (WHITE, 4)):
-                    text(verdict, 480, h - 32, size, color, thickness, True)
-            else:
-                caption(
-                    ("Checking " if mode == "CHECKING" else "Moving to ")
-                    + station.lower(),
-                    h - 40,
-                )
+                button(646, 98, "Start", " ")
+            button(756, 120, "Teach", "t")
+        for x, name, count in zip((295, 461), ("Pan", "Tilt"), pos):
+            reading = f"{name} {angle(count):+.1f}"
+            text(reading, x, top + 31)
+            width = cv2.getTextSize(reading, cv2.FONT_HERSHEY_PLAIN, 1.3, 1)[0][0]
+            cv2.circle(img, (x + width + 4, top + 17), 3, BLACK, 1)
+        button(888, 65, "X", "q")
         cv2.imshow(TITLE, img)
         k = cv2.waitKey(1) & 255
         key, self.key = self.key, ""
@@ -249,7 +268,7 @@ def scan(bus, camera, model, worker):
     view = Panel()
     mode, step = "READY", 0
     target, stable, deadline = None, 0, 0
-    task, votes = None, []
+    task, votes, boxes = None, [], []
     due = 0
 
     def move(goal):
@@ -283,19 +302,16 @@ def scan(bus, camera, model, worker):
             moving or distance(pos, stops[ORDER[step]]) > 10
         ):
             raise RuntimeError("Camera moved during inspection.")
-        station = LABELS[ORDER[step]]
-        if mode == "TEACH" and note == "Wait" and settled:
-            move(stops[ORDER[0]])
-            note, settled = "", False
-        key = view.draw(frame, pos, mode, note, station, settled)
+        station = f"{step + 1}/3"
+        key = view.draw(frame, pos, mode, note, station, settled, boxes)
         if key == "t" and mode != "TEACH":
             if task is not None:
                 task.cancel()
-            task, votes = None, []
-            step, mode, note = 0, "TEACH", "Wait"
+            task, votes, boxes = None, [], []
+            mode, note = "TEACH", ""
             continue
-        if mode in ("TEACH", "READY"):
-            if not settled or note == "Wait":
+        if mode in ("READY", "TEACH"):
+            if not settled:
                 continue
             if mode == "TEACH" and key in ("a", "d", "w", "s"):
                 axis = int(key in ("w", "s"))
@@ -307,40 +323,45 @@ def scan(bus, camera, model, worker):
                 move(tuple(goal))
             elif key in ("e", " ", "\r", "\n"):
                 if mode == "TEACH":
-                    if any(distance(pos, stops[i]) <= 20 for i in ORDER[:step]):
-                        note = "Too close to the previous view"
-                        continue
-                    stops[ORDER[step]] = pos
-                    if step < 2:
-                        step += 1
-                        note = ""
-                        move(stops[ORDER[step]])
+                    revised = stops.copy()
+                    revised[ORDER[step]] = pos
+                    if not distinct(revised):
+                        note = "Positions overlap"
                         continue
                     try:
-                        save_positions(stops, offsets)
+                        save_positions(revised, offsets)
                     except OSError as exc:
-                        note = "Cannot save positions"
+                        note = "Cannot save"
                         print(exc, flush=True)
                         continue
-                step, mode, note = 0, "MOVING", "Moving"
+                    stops = revised
+                mode, note = "MOVING", ""
                 move(stops[ORDER[step]])
             continue
         if mode == "MOVING" and settled:
-            mode, note, due, votes = "CHECKING", "Checking", now + 0.45, []
-        elif mode == "CHECKING" and now >= due:
+            mode, note, due, votes, boxes = "CHECKING", "", now + 0.45, [], []
+        elif mode == "RESULT" and now >= due:
+            if task is not None:
+                task.cancel()
+            task, boxes = None, []
+            step = (step + 1) % 3
+            mode, note = "MOVING", ""
+            move(stops[ORDER[step]])
+        elif (mode == "CHECKING" and now >= due) or mode == "RESULT":
             if task is None:
                 task = worker.submit(inspect, model, frame.copy())
             elif task.done():
-                vote, task = task.result(), None
-                votes.append(vote)
-                if votes.count(vote) >= 2 or len(votes) == 3:
-                    note = vote if votes.count(vote) >= 2 else "CHECK VIEW"
+                vote, boxes = task.result()
+                task = None
+                votes = (votes + [vote])[-3:]
+                if mode == "CHECKING" and (votes.count(vote) >= 2 or len(votes) == 3):
                     mode, due = "RESULT", now + 2
-                    print(station, note, flush=True)
-        elif mode == "RESULT" and now >= due:
-            step = (step + 1) % 3
-            mode, note = "MOVING", "Moving"
-            move(stops[ORDER[step]])
+                if mode == "RESULT":
+                    # Unstable classifications never carry over a red/green overlay.
+                    verdict = vote if votes.count(vote) >= 2 else "CHECK VIEW"
+                    if note != verdict:
+                        print(station, verdict, flush=True)
+                    note = verdict
 
 
 def main():
